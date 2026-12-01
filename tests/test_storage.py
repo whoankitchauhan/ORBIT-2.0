@@ -40,6 +40,36 @@ class StorageMigrationTests(unittest.TestCase):
                     """,
                     ("legacy-run", "DLV-2401", "A legacy complaint", "completed", "2026-01-01"),
                 )
+                connection.execute(
+                    """
+                    CREATE TABLE run_attachments (
+                        attachment_id TEXT PRIMARY KEY,
+                        run_id TEXT NOT NULL REFERENCES runs(run_id),
+                        filename TEXT NOT NULL,
+                        media_type TEXT NOT NULL,
+                        size_bytes INTEGER NOT NULL,
+                        content BLOB NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO run_attachments (
+                        attachment_id, run_id, filename, media_type, size_bytes,
+                        content, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "legacy-attachment",
+                        "legacy-run",
+                        "legacy.png",
+                        "image/png",
+                        4,
+                        b"data",
+                        "2026-01-01",
+                    ),
+                )
                 connection.commit()
             finally:
                 connection.close()
@@ -52,15 +82,39 @@ class StorageMigrationTests(unittest.TestCase):
                 columns = {
                     row[1] for row in connection.execute("PRAGMA table_info(runs)")
                 }
+                attachment_table = connection.execute(
+                    """
+                    SELECT name FROM sqlite_master
+                    WHERE type = 'table' AND name = 'run_attachments'
+                    """
+                ).fetchone()
+                attachment = connection.execute(
+                    """
+                    SELECT attachment_id, evidence_type
+                    FROM run_attachments WHERE attachment_id = ?
+                    """,
+                    ("legacy-attachment",),
+                ).fetchone()
                 legacy_run = connection.execute(
-                    "SELECT run_id, complaint, owner_email FROM runs WHERE run_id = ?",
+                    "SELECT run_id, complaint, owner_email, complaint_title, location "
+                    "FROM runs WHERE run_id = ?",
                     ("legacy-run",),
                 ).fetchone()
             finally:
                 connection.close()
 
         self.assertIn("owner_email", columns)
-        self.assertEqual(legacy_run, ("legacy-run", "A legacy complaint", None))
+        self.assertIn("complaint_title", columns)
+        self.assertIn("location", columns)
+        self.assertIsNotNone(attachment_table)
+        self.assertEqual(
+            attachment,
+            ("legacy-attachment", "supporting_evidence"),
+        )
+        self.assertEqual(
+            legacy_run,
+            ("legacy-run", "A legacy complaint", None, "", None),
+        )
         self.assertEqual(user_runs, [])
         self.assertEqual([run["run_id"] for run in admin_runs], ["legacy-run"])
 
