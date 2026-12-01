@@ -1,6 +1,9 @@
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
+
+from PIL import Image
 
 from evaluation import run_evaluation
 from auth import initialize_auth_database, promote_user_to_admin, register_user
@@ -12,7 +15,13 @@ from pipeline import (
     start_claim_workflow,
 )
 from sample_data import EXPECTED_DECISIONS, SHIPMENTS
-from storage import get_run_details, initialize_database, list_runs
+from storage import (
+    get_run_attachment,
+    get_run_details,
+    initialize_database,
+    list_runs,
+    prepare_evidence_uploads,
+)
 from orbit_intelligence import (
     adaptive_plan, build_debate, uncertainty_assessment, decision_graph,
     save_feedback, list_feedback, delete_feedback,
@@ -38,6 +47,150 @@ class OrbitWorkflowTests(unittest.TestCase):
         register_user(email, "secure-admin-password", self.auth_db_path)
         promote_user_to_admin(email, self.auth_db_path)
         return email
+
+    @staticmethod
+    def png_bytes() -> bytes:
+        image_buffer = BytesIO()
+        Image.new("RGB", (4, 4), color="teal").save(image_buffer, format="PNG")
+        return image_buffer.getvalue()
+
+    def test_complaint_metadata_and_evidence_are_persisted_and_access_scoped(self) -> None:
+        admin_email = self.create_admin()
+        run = start_claim_workflow(
+            "DLV-2401",
+            self.complaint_for("DLV-2401"),
+            self.db_path,
+            owner_email="person@example.com",
+            complaint_title="Damaged package",
+            location="North entrance",
+            evidence_files=[("package.png", self.png_bytes())],
+        )
+        self.assertEqual(run["complaint_title"], "Damaged package")
+        self.assertEqual(run["location"], "North entrance")
+        self.assertEqual(len(run["attachments"]), 1)
+        attachment_id = run["attachments"][0]["attachment_id"]
+
+        owner_copy = get_run_attachment(
+            attachment_id, "person@example.com", self.db_path
+        )
+        self.assertEqual(owner_copy["content"], self.png_bytes())
+        with self.assertRaises(PermissionError):
+            get_run_attachment(attachment_id, "another@example.com", self.db_path)
+
+        admin_copy = get_run_attachment(
+            attachment_id,
+            admin_email,
+            self.db_path,
+            is_admin=True,
+            auth_db_path=self.auth_db_path,
+        )
+        self.assertEqual(admin_copy["filename"], "package.png")
+        with self.assertRaises(PermissionError):
+            get_run_attachment(
+                attachment_id,
+                "person@example.com",
+                self.db_path,
+                is_admin=True,
+                auth_db_path=self.auth_db_path,
+            )
+
+    def test_evidence_validation_rejects_mismatched_invalid_and_oversized_files(self) -> None:
+        png = self.png_bytes()
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            prepare_evidence_uploads([("photo.jpg", png)])
+        with self.assertRaisesRegex(ValueError, "safe, valid image"):
+            prepare_evidence_uploads([("photo.png", b"\x89PNG\r\n\x1a\nnot-an-image")])
+        with self.assertRaisesRegex(ValueError, "unsupported type"):
+            prepare_evidence_uploads([("notes.txt", b"evidence")])
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            prepare_evidence_uploads([("incomplete.pdf", b"%PDF-1.7\nbody")])
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            prepare_evidence_uploads(
+                [("incomplete.mp4", b"\x00\x00\x00\x10ftypisom")]
+            )
+        with self.assertRaisesRegex(ValueError, "10 MB"):
+            prepare_evidence_uploads([("large.pdf", b"x" * (10 * 1024 * 1024 + 1))])
+        pdf_size = 8 * 1024 * 1024
+        pdf_start = b"%PDF-1.7\n"
+        pdf_end = b"\n%%EOF"
+        valid_pdf = (
+            pdf_start
+            + b"x" * (pdf_size - len(pdf_start) - len(pdf_end))
+            + pdf_end
+        )
+        with self.assertRaisesRegex(ValueError, "30 MB"):
+            prepare_evidence_uploads(
+                [
+                    (f"document-{index}.pdf", valid_pdf)
+                    for index in range(4)
+                ]
+            )
+        with self.assertRaisesRegex(ValueError, "no more than 5"):
+            prepare_evidence_uploads([("photo.png", png)] * 6)
+
+    def test_invalid_uploads_do_not_create_a_complaint_run(self) -> None:
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            start_claim_workflow(
+                "DLV-2401",
+                self.complaint_for("DLV-2401"),
+                self.db_path,
+                complaint_title="Damaged package",
+                evidence_files=[("spoofed.jpg", self.png_bytes())],
+            )
+        with self.assertRaisesRegex(ValueError, "3 and 120"):
+            start_claim_workflow(
+                "DLV-2401",
+                self.complaint_for("DLV-2401"),
+                self.db_path,
+                complaint_title=" ",
+            )
+        self.assertEqual(list_runs(self.db_path), [])
+
+    def test_user_submission_requires_category_specific_evidence(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Invoice / billing proof"):
+            start_claim_workflow(
+                "DLV-2406",
+                self.complaint_for("DLV-2406"),
+                self.db_path,
+                owner_email="person@example.com",
+                evidence_files=[
+                    ("damage.png", self.png_bytes(), "damage_photo")
+                ],
+                require_evidence=True,
+            )
+        self.assertEqual(list_runs(self.db_path), [])
+
+        with self.assertRaisesRegex(ValueError, "Photo of the damaged parcel"):
+            start_claim_workflow(
+                "DLV-2406",
+                self.complaint_for("DLV-2406"),
+                self.db_path,
+                owner_email="person@example.com",
+                evidence_files=[
+                    ("invoice.pdf", b"%PDF-1.7\n%%EOF", "invoice")
+                ],
+                require_evidence=True,
+            )
+        self.assertEqual(list_runs(self.db_path), [])
+
+    def test_submitted_invoice_and_damage_photo_satisfy_missing_sample_documents(self) -> None:
+        run = start_claim_workflow(
+            "DLV-2406",
+            self.complaint_for("DLV-2406"),
+            self.db_path,
+            owner_email="person@example.com",
+            evidence_files=[
+                ("invoice.pdf", b"%PDF-1.7\n%%EOF", "invoice"),
+                ("damage.png", self.png_bytes(), "damage_photo"),
+            ],
+            require_evidence=True,
+        )
+        self.assertEqual(run["decision"], "eligible")
+        self.assertEqual(
+            {item["evidence_type"] for item in run["attachments"]},
+            {"invoice", "damage_photo"},
+        )
+        self.assertEqual(run["state"]["research"]["missing_documents"], [])
 
     def test_all_sample_cases_match_expected_decisions(self) -> None:
         for shipment_id, expected in EXPECTED_DECISIONS.items():
