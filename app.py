@@ -33,12 +33,17 @@ from pipeline import (
 )
 from orbit_intelligence import list_feedback, save_feedback, delete_feedback, simulated_scenarios, similar_feedback
 from storage import (
+    MAX_EVIDENCE_FILE_SIZE,
+    MAX_EVIDENCE_FILES,
+    USER_EVIDENCE_REQUIREMENTS,
     get_db_path,
+    get_run_attachment,
     get_run_details,
     initialize_database,
     list_runs,
     list_policies,
     list_shipments,
+    validate_required_complaint_evidence,
 )
 
 st.set_page_config(
@@ -209,6 +214,47 @@ def _theme_styles(theme: str) -> str:
       .stTabs [role="tab"][aria-selected="true"] {
         background:#2a3a3f !important;
         color:#9ce0d1 !important;
+      }
+      .st-key-claim-review-summary-card [data-testid="stMetric"] {
+        background:var(--orbit-surface) !important;
+        border-color:var(--orbit-line) !important;
+      }
+      .st-key-claim-review-tabs [role="tablist"] {
+        background:#202e33 !important;
+      }
+      .st-key-claim-review-tabs [role="tab"] {
+        color:#b7c8c4 !important;
+      }
+      .st-key-claim-review-tabs [role="tab"][aria-selected="true"] {
+        background:#2b3c40 !important;
+        border-color:#42605c !important;
+        color:#9ce0d1 !important;
+      }
+      .st-key-approval-review-card {
+        background:#1b2c31 !important;
+        border-color:#385652 !important;
+        border-left-color:#58b7a5 !important;
+      }
+      .st-key-approval-review-card h2,
+      .st-key-approval-review-card h3 { color:#e7efeb !important; }
+      .st-key-approval-review-card [data-testid="stMarkdownContainer"],
+      .st-key-approval-review-card [data-testid="stMarkdownContainer"] p {
+        color:#c6d3d0 !important;
+      }
+      .st-key-approval-review-card [data-testid="stCaptionContainer"],
+      .st-key-approval-review-card [data-testid="stCaptionContainer"] * {
+        color:#a8b8b8 !important;
+      }
+      .st-key-approval-review-card .approval-review-kicker {
+        color:#76cfc0 !important;
+      }
+      .st-key-approval-review-card .approval-review-copy {
+        color:#c6d3d0 !important;
+      }
+      .st-key-approval-review-card .approval-review-meta span {
+        background:#23383b !important;
+        border-color:#405b59 !important;
+        color:#c4d9d4 !important;
       }
       [data-testid="stExpander"], [data-testid="stVerticalBlockBorderWrapper"],
       [data-testid="stForm"] {
@@ -409,6 +455,163 @@ st.markdown(
     .stTabs [role="tablist"] { gap:.25rem; background:#e9edf0; border-radius:9px; padding:.25rem; }
     .stTabs [role="tab"] { color:var(--orbit-muted) !important; border-radius:7px; }
     .stTabs [role="tab"][aria-selected="true"] { background:var(--orbit-surface); color:var(--orbit-accent) !important; box-shadow:0 1px 3px rgba(24,43,56,.08); }
+    .st-key-claim-review-summary-card [data-testid="stHorizontalBlock"] {
+      align-items:stretch;
+      gap:.75rem;
+    }
+    .st-key-claim-review-summary-card [data-testid="stColumn"] { min-width:0; }
+    .st-key-claim-review-summary-card [data-testid="stMetric"] {
+      box-sizing:border-box;
+      min-width:0;
+      min-height:6.25rem;
+      height:100%;
+      display:flex;
+      flex-direction:column;
+      justify-content:center;
+      overflow:hidden;
+      padding:.75rem .9rem;
+    }
+    .st-key-claim-review-summary-card [data-testid="stMetricLabel"],
+    .st-key-claim-review-summary-card [data-testid="stMetricLabel"] * {
+      min-width:0;
+      white-space:normal !important;
+      overflow-wrap:anywhere;
+      line-height:1.35;
+      font-size:.78rem !important;
+    }
+    .st-key-claim-review-summary-card [data-testid="stMetricValue"],
+    .st-key-claim-review-summary-card [data-testid="stMetricValue"] * {
+      min-width:0;
+      max-width:100%;
+      white-space:normal !important;
+      overflow-wrap:anywhere;
+      word-break:normal;
+      text-overflow:clip !important;
+      line-height:1.2 !important;
+      font-size:clamp(1.15rem, 2vw, 1.8rem) !important;
+    }
+    .st-key-claim-review-tabs [role="tablist"] {
+      display:flex;
+      flex-wrap:wrap !important;
+      align-items:stretch;
+      gap:.4rem;
+      height:auto;
+      padding:.4rem;
+      overflow:visible !important;
+      border:1px solid var(--orbit-line);
+      border-radius:12px;
+      background:#e9edf0;
+    }
+    .st-key-claim-review-tabs [role="tab"] {
+      display:flex;
+      flex:0 1 auto !important;
+      align-items:center;
+      justify-content:center;
+      min-width:max-content !important;
+      min-height:2.55rem;
+      padding:.55rem .85rem;
+      border:1px solid transparent !important;
+      border-radius:8px;
+      background:transparent;
+      color:var(--orbit-muted) !important;
+      font-size:.86rem;
+      font-weight:600;
+      line-height:1.25;
+      text-align:center;
+      white-space:normal !important;
+      transition:background-color .16s ease, color .16s ease, border-color .16s ease;
+    }
+    .st-key-claim-review-tabs [role="tab"] .react-aria-SelectionIndicator {
+      display:none !important;
+    }
+    .st-key-claim-review-tabs [role="tab"]:hover {
+      background:rgba(255,255,255,.72);
+      color:var(--orbit-ink) !important;
+    }
+    .st-key-claim-review-tabs [role="tab"][aria-selected="true"] {
+      border-color:#c8e3df !important;
+      background:var(--orbit-surface) !important;
+      color:var(--orbit-accent) !important;
+      box-shadow:0 2px 6px rgba(24,43,56,.08);
+    }
+    .st-key-claim-review-tabs [role="tab"]:focus-visible {
+      outline:2px solid var(--orbit-accent);
+      outline-offset:2px;
+    }
+    .st-key-claim-review-tabs [role="tabpanel"] { padding-top:.9rem; }
+    .st-key-approval-review-card {
+      margin:.25rem 0 1rem;
+      border:1px solid #b9d8d2 !important;
+      border-left:5px solid #087e83 !important;
+      border-radius:14px !important;
+      background:linear-gradient(115deg,#f0f7f6,#ffffff 75%) !important;
+      box-shadow:0 8px 24px rgba(20,54,55,.07);
+    }
+    .st-key-approval-review-card [data-testid="stVerticalBlockBorderWrapper"] {
+      padding:1.1rem 1.2rem;
+    }
+    .st-key-approval-review-card [data-testid="stHorizontalBlock"] {
+      align-items:stretch;
+      gap:1rem;
+    }
+    .st-key-approval-review-card [data-testid="stColumn"] { min-width:0; }
+    .st-key-approval-review-card [data-testid="stForm"] {
+      height:100%;
+      padding:1rem;
+      border-color:#d6e5e2;
+      background:rgba(255,255,255,.82);
+    }
+    .approval-review-kicker {
+      margin-bottom:.35rem;
+      color:#087e83;
+      font-size:.7rem;
+      font-weight:750;
+      letter-spacing:.11em;
+      text-transform:uppercase;
+    }
+    .approval-review-copy {
+      margin:.35rem 0 .75rem;
+      color:#425d60;
+      line-height:1.6;
+      overflow-wrap:anywhere;
+    }
+    .approval-review-meta {
+      display:flex;
+      flex-wrap:wrap;
+      gap:.45rem;
+      margin-top:.75rem;
+    }
+    .approval-review-meta span {
+      display:inline-flex;
+      align-items:center;
+      max-width:100%;
+      padding:.32rem .6rem;
+      border:1px solid #cfe1dd;
+      border-radius:999px;
+      background:#f7fbfa;
+      color:#38595b;
+      font-size:.74rem;
+      font-weight:600;
+      overflow-wrap:anywhere;
+    }
+    .st-key-approval-review-card div.stFormSubmitButton > button {
+      min-height:2.8rem;
+      white-space:normal;
+      line-height:1.3;
+    }
+    @media (max-width: 1100px) {
+      .st-key-claim-review-summary-card [data-testid="stHorizontalBlock"] {
+        flex-wrap:wrap !important;
+      }
+      .st-key-claim-review-summary-card [data-testid="stColumn"] {
+        flex:1 1 calc(50% - .4rem) !important;
+        min-width:calc(50% - .4rem) !important;
+      }
+      .st-key-approval-review-card [data-testid="stColumn"] {
+        flex:1 1 100% !important;
+        min-width:100% !important;
+      }
+    }
     [data-testid="stExpander"] { background:var(--orbit-surface); border:1px solid var(--orbit-line); border-radius:9px; }
     [data-testid="stVerticalBlockBorderWrapper"] { background:var(--orbit-surface); border-color:var(--orbit-line); border-radius:12px; }
     [data-testid="stForm"] { background:var(--orbit-surface); border:1px solid var(--orbit-line); border-radius:10px; padding:1rem; }
@@ -908,7 +1111,35 @@ st.markdown(
       .st-key-claim-intake-card, .st-key-shipment-preview-card { padding:.85rem; }
       .workspace-steps { gap:.4rem; }
       .workspace-step { padding:.4rem .55rem; font-size:.66rem; }
-      .stApp:not(:has(.st-key-auth-home)) .stTabs [role="tab"] { padding-inline:.65rem; }
+      .st-key-claim-review-summary-card [data-testid="stHorizontalBlock"] {
+        gap:.55rem;
+      }
+      .st-key-claim-review-summary-card [data-testid="stColumn"] {
+        flex:1 1 calc(50% - .3rem) !important;
+        min-width:calc(50% - .3rem) !important;
+      }
+      .st-key-claim-review-summary-card [data-testid="stMetric"] {
+        min-height:5.7rem;
+        padding:.7rem;
+      }
+      .st-key-claim-review-summary-card [data-testid="stMetricValue"],
+      .st-key-claim-review-summary-card [data-testid="stMetricValue"] * {
+        font-size:clamp(1.05rem, 5vw, 1.4rem) !important;
+      }
+      .st-key-claim-review-tabs [role="tablist"] { gap:.35rem; padding:.35rem; }
+      .st-key-claim-review-tabs [role="tab"] {
+        flex:1 1 calc(50% - .35rem) !important;
+        min-width:0 !important;
+        min-height:2.8rem;
+        padding:.55rem .45rem;
+        font-size:.78rem;
+      }
+      .st-key-claim-review-tabs [role="tabpanel"] { padding-top:.65rem; }
+      .st-key-approval-review-card [data-testid="stVerticalBlockBorderWrapper"] {
+        padding:.85rem;
+      }
+      .st-key-approval-review-card [data-testid="stForm"] { padding:.8rem; }
+      .st-key-approval-review-card div.stFormSubmitButton > button { min-height:3rem; }
     }
     hr { border-color:var(--orbit-line); }
     </style>
@@ -1155,6 +1386,216 @@ def _case_label(case: dict[str, Any]) -> str:
     )
 
 
+def _render_run_evidence(
+    run: dict[str, Any],
+    viewer_email: str,
+    viewer_is_admin: bool,
+    key_prefix: str,
+) -> None:
+    attachments = run.get("attachments", [])
+    if not attachments:
+        st.caption("No photos or supporting files were attached to this complaint.")
+        return
+
+    st.markdown(f"**Submitted evidence · {len(attachments)} file(s)**")
+    for attachment in attachments:
+        try:
+            stored = get_run_attachment(
+                attachment["attachment_id"],
+                viewer_email,
+                get_db_path(),
+                is_admin=viewer_is_admin,
+            )
+        except PermissionError as error:
+            st.error(f"Could not access complaint evidence: {error}")
+            continue
+        if stored is None:
+            st.warning(f"{attachment['filename']} is no longer available.")
+            continue
+
+        filename = attachment["filename"]
+        content = stored["content"]
+        evidence_type = attachment.get("evidence_type", "Evidence")
+        evidence_label = next(
+            (
+                labels[evidence_type]
+                for labels in USER_EVIDENCE_REQUIREMENTS.values()
+                if evidence_type in labels
+            ),
+            "Additional supporting evidence"
+            if evidence_type == "supporting_evidence"
+            else evidence_type.replace("_", " ").title(),
+        )
+        if stored["media_type"].startswith("image/"):
+            st.image(content, caption=f"{evidence_label} · {filename}", width="stretch")
+        elif stored["media_type"] == "video/mp4":
+            st.video(content)
+            st.caption(f"{evidence_label} · {filename}")
+        elif stored["media_type"].startswith("video/"):
+            st.info(f"{evidence_label} · Video supporting file: {filename}")
+        else:
+            st.info(f"{evidence_label} · {filename}")
+        st.download_button(
+            f"Download {filename}",
+            data=content,
+            file_name=filename,
+            mime=stored["media_type"],
+            key=f"{key_prefix}-{attachment['attachment_id']}",
+        )
+
+
+def _render_admin_claim_queue(admin_email: str) -> None:
+    st.markdown(
+        '<div class="orbit-topbar"><span><b>ORBIT / ADMIN REVIEW</b></span>'
+        '<span>ADMINISTRATION · <b>● HUMAN DECISION REQUIRED</b></span></div>',
+        unsafe_allow_html=True,
+    )
+    st.title("Claims & approvals")
+    st.caption(
+        "Review submitted complaints and their supporting evidence. Record an "
+        "approval or rejection only after checking the request."
+    )
+    try:
+        admin_runs = list_runs(limit=500, is_admin=True)
+    except (OSError, sqlite3.Error) as error:
+        st.error(f"Could not load the complaint review queue: {error}")
+        return
+
+    pending_runs = [
+        item for item in admin_runs
+        if item.get("approval_status") == "pending"
+    ]
+    st.metric("Awaiting your decision", len(pending_runs))
+    if not admin_runs:
+        st.info("No complaints have been submitted yet.")
+        return
+
+    pending_ids = {item["run_id"] for item in pending_runs}
+    selected_id = st.session_state.get("admin_review_run_id")
+    available_ids = [item["run_id"] for item in admin_runs]
+    if selected_id not in available_ids:
+        selected_id = (
+            pending_runs[0]["run_id"] if pending_runs else available_ids[0]
+        )
+    st.selectbox(
+        "Select a complaint to review",
+        options=available_ids,
+        index=available_ids.index(selected_id),
+        format_func=lambda run_id: next(
+            (
+                f"{item.get('complaint_title') or item['shipment_id']} · "
+                f"{item['shipment_id']} · "
+                f"{item.get('approval_status', item['status']).replace('_', ' ').title()}"
+                for item in admin_runs if item["run_id"] == run_id
+            ),
+            run_id,
+        ),
+        key="admin_review_run_id",
+    )
+    selected_id = st.session_state["admin_review_run_id"]
+    try:
+        run = get_run_details(selected_id, owner_email=admin_email, is_admin=True)
+    except (OSError, sqlite3.Error) as error:
+        st.error(f"Could not load this complaint: {error}")
+        return
+    if run is None:
+        st.error("This complaint is no longer available.")
+        return
+
+    with st.container(border=True, key=f"admin-complaint-{run['run_id']}"):
+        st.subheader(run.get("complaint_title") or run["shipment_id"])
+        details = st.columns(3)
+        details[0].metric("Shipment", run["shipment_id"])
+        claim_type = next(
+            (
+                item["claim_type"]
+                for item in list_shipments()
+                if item["shipment_id"] == run["shipment_id"]
+            ),
+            "Unknown",
+        )
+        details[1].metric("Claim category", claim_type.replace("_", " ").title())
+        details[2].metric("Status", run["status"].replace("_", " ").title())
+        st.caption(
+            f"Submitted by {run.get('owner_email') or 'Legacy account'} · "
+            f"{run['created_at'][:16].replace('T', ' ')}"
+        )
+        if run.get("location"):
+            st.markdown(f"**Reported location:** {html_escape(run['location'])}")
+        st.markdown("**Complaint description**")
+        st.write(run["complaint"])
+        if run.get("recommendation"):
+            st.markdown("**ORBIT recommendation**")
+            st.info(run["recommendation"])
+        st.markdown("**Review submitted evidence**")
+        _render_run_evidence(
+            run,
+            admin_email,
+            viewer_is_admin=True,
+            key_prefix=f"admin-queue-{run['run_id']}",
+        )
+        approval = run.get("approval")
+        if approval and approval["status"] == "pending":
+            st.warning("Decision required · inspect the evidence before responding.")
+            with st.form(f"admin-queue-decision-{run['run_id']}"):
+                note = st.text_area("Decision note (optional)", max_chars=500)
+                approve_column, reject_column = st.columns(2, gap="small")
+                with approve_column:
+                    approve = st.form_submit_button(
+                        "Approve simulated action",
+                        type="primary",
+                        width="stretch",
+                    )
+                with reject_column:
+                    reject = st.form_submit_button(
+                        "Reject request",
+                        width="stretch",
+                    )
+            if approve or reject:
+                try:
+                    decide_approval(
+                        run["run_id"],
+                        "approved" if approve else "rejected",
+                        admin_email,
+                        note,
+                    )
+                    st.rerun()
+                except (ValueError, PermissionError) as error:
+                    st.error(str(error))
+                except (OSError, sqlite3.Error) as error:
+                    st.error(f"Could not record this decision: {error}")
+        elif approval and approval["status"] in {"approved", "rejected"}:
+            st.success(
+                f"{approval['status'].title()} by {approval['reviewer']} "
+                f"at {approval['decided_at']}."
+            )
+            if approval.get("note"):
+                st.caption(approval["note"])
+        elif approval:
+            st.info("This prepared action does not require administrator approval.")
+        st.caption(
+            "Simulation only: approval or rejection updates ORBIT's local workflow "
+            "and audit history; it does not change a real shipment or issue a refund."
+        )
+
+    with st.expander("Audit history", expanded=False):
+        if run["audit"]:
+            st.dataframe(
+                [
+                    {
+                        "Time (UTC)": entry["created_at"],
+                        "Event": entry["event_type"].replace("_", " ").title(),
+                        "Details": entry["message"],
+                    }
+                    for entry in run["audit"]
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+        else:
+            st.caption("No audit events have been recorded.")
+
+
 def _format_duration(milliseconds: float) -> str:
     if milliseconds < 0.001:
         return f"{milliseconds * 1000:.2f} μs"
@@ -1173,6 +1614,28 @@ def _load_selected_case() -> None:
 
 def _on_history_change() -> None:
     st.session_state["current_run_id"] = st.session_state["history_selection"]
+
+
+def _sign_out() -> None:
+    for key in (
+        "current_run_id",
+        "admin_review_run_id",
+        "history_selection",
+        "orbit_page",
+        "selected_case_id",
+        "shipment_id_input",
+        "complaint_title_input",
+        "complaint_location_input",
+        "complaint_input",
+        "complaint_submission_confirmation",
+        "complaint_submission_error",
+        "local_ai_history",
+    ):
+        st.session_state.pop(key, None)
+    st.session_state["evidence_upload_reset"] = (
+        st.session_state.get("evidence_upload_reset", 0) + 1
+    )
+    st.session_state["orbit_user"] = None
 
 
 def _render_evaluation() -> None:
@@ -1342,9 +1805,7 @@ with st.sidebar:
         "Organization-wide claims, approvals, and account access."
         if is_admin else "Your submissions, recommendations, and review history."
     )
-    if st.button("Sign out", width="stretch"):
-        st.session_state.orbit_user = None
-        st.rerun()
+    st.button("Sign out", width="stretch", on_click=_sign_out)
     st.selectbox(
         "Appearance",
         THEME_MODES,
@@ -1364,7 +1825,7 @@ with st.sidebar:
         }
         if is_admin else {
             "Command Center": "My Dashboard",
-            "Claim Workspace": "New Claim",
+            "Claim Workspace": "Raise a Complaint",
             "AI Assistant": "AI Assistant",
         }
     )
@@ -1581,8 +2042,8 @@ if selected_page == "Command Center":
             )
             if selected_run:
                 st.markdown(
-                    f'<div class="cc-big">{html_escape(str(selected_run["shipment_id"]))}</div>'
-                    '<div class="cc-muted">SELECTED SHIPMENT CLAIM</div>'
+                    f'<div class="cc-big">{html_escape(str(selected_run.get("complaint_title") or selected_run["shipment_id"]))}</div>'
+                    f'<div class="cc-muted">SHIPMENT {html_escape(str(selected_run["shipment_id"]))}</div>'
                     f'<div style="margin:9px"><span class="cc-chip">'
                     f'{html_escape(selected_run["status"].replace("_", " ").upper())}</span>'
                     f'<span class="cc-chip">'
@@ -1656,9 +2117,11 @@ if selected_page == "Command Center":
             if all_runs:
                 for item in all_runs[:5]:
                     st.markdown(
-                        f'<div class="cc-agent"><span>{html_escape(str(item["shipment_id"]))}<br>'
+                        f'<div class="cc-agent"><span>{html_escape(str(item.get("complaint_title") or item["shipment_id"]))}<br>'
+                        f'<small>{html_escape(str(item["shipment_id"]))}</small><br>'
                         f'<small>{item.get("created_at", "")[:16].replace("T", " ")}</small></span>'
-                        f'<span>{html_escape(item.get("status", "").replace("_", " ").upper())}</span></div>',
+                        f'<span>{html_escape(item.get("status", "").replace("_", " ").upper())}'
+                        f'<br><small>{item.get("attachment_count", 0)} evidence file(s)</small></span></div>',
                         unsafe_allow_html=True,
                     )
                     if is_admin:
@@ -1715,9 +2178,14 @@ if selected_page == "Command Center":
         # safe to update the radio widget's session-state key here.
         st.session_state["orbit_page"] = "Claim Workspace"
 
-    st.button("＋ Open claim workspace", type="primary", on_click=_open_claim_workspace)
+    st.button(
+        "＋ Raise a Complaint" if not is_admin else "＋ Open Claims & Approvals",
+        type="primary",
+        on_click=_open_claim_workspace,
+    )
     st.caption(
-        "Counts and case details come from SQLite "
+        ("Start a complaint, add evidence, and track its review. " if not is_admin else "")
+        + "Counts and case details come from SQLite "
         + ("for all users." if is_admin else "for your account only.")
         + " Agent topology describes the configured local workflow, not a live carrier network."
     )
@@ -1730,13 +2198,17 @@ if selected_page == "AI Assistant":
         st.error(f"Could not prepare the local AI assistant: {error}")
     st.stop()
 
+if is_admin:
+    _render_admin_claim_queue(user_email)
+    st.stop()
+
 st.markdown(
     """
     <div class="orbit-topbar"><span><b>ORBIT / CLAIM WORKSPACE</b></span><span>LOCAL DEMO · <b>● SYSTEM READY</b></span></div>
     <section class="orbit-hero">
       <div class="orbit-kicker">Evidence-led · human-governed</div>
-      <h1>Review a shipment claim</h1>
-      <p>Choose a local sample record or enter a shipment ID, describe the customer’s concern, and let ORBIT assemble an explainable review.</p>
+      <h1>Raise a complaint</h1>
+      <p>Tell us what happened, add photos or supporting documents, and follow your complaint through an explainable review.</p>
       <br><span class="orbit-pill">SIMULATION MODE · NO LIVE CARRIER CONNECTION</span>
     </section>
     """,
@@ -1746,16 +2218,16 @@ st.markdown(
 with st.expander("Evaluation dashboard", expanded=False):
     _render_evaluation()
 
-st.markdown("### Start a claim review")
+st.markdown("### Complaint details")
 st.caption(
-    "Shipment and policy evidence comes from local sample records in SQLite. "
-    "Your complaint and workflow results are stored locally under your account."
+    "Your submission and uploaded evidence are stored locally and remain associated "
+    "with your account. Administrators can review the evidence before taking action."
 )
 st.markdown(
     '<div class="workspace-steps">'
-    '<span class="workspace-step"><b>01</b> Select a shipment</span>'
-    '<span class="workspace-step"><b>02</b> Describe the issue</span>'
-    '<span class="workspace-step"><b>03</b> Review the evidence</span>'
+    '<span class="workspace-step"><b>01</b> Describe the issue</span>'
+    '<span class="workspace-step"><b>02</b> Add evidence</span>'
+    '<span class="workspace-step"><b>03</b> Submit and track</span>'
     '</div>',
     unsafe_allow_html=True,
 )
@@ -1776,7 +2248,7 @@ selected_case = next(
     case for case in shipment_cases
     if case["shipment_id"] == st.session_state["selected_case_id"]
 )
-left, right = st.columns([1.2, 1])
+left, right = st.columns([1.2, 1], gap="medium")
 with left:
     with st.container(border=True, key="claim-intake-card"):
         st.selectbox(
@@ -1791,7 +2263,20 @@ with left:
             if case["shipment_id"] == st.session_state["selected_case_id"]
         )
         with st.form("claim_review_form"):
+            st.text_input(
+                "Complaint title",
+                key="complaint_title_input",
+                max_chars=120,
+                placeholder="For example, Parcel arrived damaged",
+                help="Use 3–120 characters to summarize the issue.",
+            )
             st.text_input("Shipment / AWB ID", key="shipment_id_input", max_chars=16)
+            st.text_input(
+                "Where did this happen? (optional)",
+                key="complaint_location_input",
+                max_chars=160,
+                placeholder="Delivery address, facility, or area",
+            )
             st.text_area(
                 "Customer complaint",
                 key="complaint_input",
@@ -1799,7 +2284,11 @@ with left:
                 max_chars=1000,
                 help="10–1,000 characters. Use a sample shipment ID to load its local record.",
             )
-            submitted = st.form_submit_button("Review claim", type="primary", width="stretch")
+            submitted = st.form_submit_button(
+                "Submit complaint for review",
+                type="primary",
+                width="stretch",
+            )
 with right:
     with st.container(border=True, key="shipment-preview-card"):
         available_documents = ", ".join(
@@ -1820,23 +2309,124 @@ with right:
         details[1].write(selected_case["status"])
         st.markdown("**Available evidence**")
         st.write(available_documents)
-        st.caption("Sample data is fictional and does not connect to live carrier systems.")
+        st.caption(
+            "Claim category is based on this shipment record. Sample records are "
+            "fictional and do not connect to live carrier systems."
+        )
+
+        with st.container(border=True, key="complaint-evidence-upload"):
+            st.markdown("#### Upload Photos or Supporting Evidence")
+            claim_type = selected_case["claim_type"]
+            required_evidence = USER_EVIDENCE_REQUIREMENTS[claim_type]
+            category_evidence_type = next(
+                evidence_type
+                for evidence_type in required_evidence
+                if evidence_type != "invoice"
+            )
+            st.caption(
+                f"Required for {claim_type.replace('_', ' ')} claims: "
+                f"{'; '.join(required_evidence.values())}. "
+                f"Upload up to {MAX_EVIDENCE_FILES} files total · "
+                "10 MB per file · 30 MB total."
+            )
+            upload_key_prefix = (
+                f"complaint_evidence_{st.session_state.get('evidence_upload_reset', 0)}"
+            )
+            invoice_file = st.file_uploader(
+                "Invoice / billing proof · required",
+                type=["jpg", "jpeg", "png", "webp", "gif", "pdf"],
+                accept_multiple_files=False,
+                max_upload_size=MAX_EVIDENCE_FILE_SIZE // (1024 * 1024),
+                key=f"{upload_key_prefix}_invoice",
+                help="Upload a bill, invoice, or receipt for this shipment.",
+            )
+            category_label = required_evidence[category_evidence_type]
+            category_file_types = (
+                ["jpg", "jpeg", "png", "webp", "gif"]
+                if category_evidence_type == "damage_photo"
+                else ["jpg", "jpeg", "png", "webp", "gif", "pdf"]
+            )
+            category_files = st.file_uploader(
+                f"{category_label} · required",
+                type=category_file_types,
+                accept_multiple_files=True,
+                max_upload_size=MAX_EVIDENCE_FILE_SIZE // (1024 * 1024),
+                key=f"{upload_key_prefix}_{category_evidence_type}",
+                help=(
+                    "For damage claims, upload clear photos of both the damaged "
+                    "packaging and product when possible."
+                    if category_evidence_type == "damage_photo"
+                    else "Upload a screenshot or document that supports this shipment issue."
+                ),
+            )
+            evidence_files = []
+            if invoice_file:
+                evidence_files.append(
+                    (invoice_file.name, invoice_file.getvalue(), "invoice")
+                )
+            evidence_files.extend(
+                (file.name, file.getvalue(), category_evidence_type)
+                for file in category_files
+            )
+            evidence_error = None
+            try:
+                validate_required_complaint_evidence(
+                    claim_type, evidence_files
+                )
+            except ValueError as error:
+                evidence_error = str(error)
+                (st.error if evidence_files else st.warning)(evidence_error)
+            else:
+                st.success(f"{len(evidence_files)} required evidence file(s) ready.")
+                for filename, content, _evidence_type in evidence_files:
+                    extension = filename.rsplit(".", 1)[-1].lower()
+                    if extension in {"jpg", "jpeg", "png", "webp", "gif"}:
+                        st.image(content, caption=filename, width="stretch")
+                    else:
+                        st.info(f"Supporting document ready: {filename}")
 
 if submitted:
-    try:
-        run = start_claim_workflow(
-            st.session_state["shipment_id_input"],
-            st.session_state["complaint_input"],
-            owner_email=user_email,
-        )
-        st.session_state["current_run_id"] = run["run_id"]
-    except WorkflowError as error:
-        st.session_state["current_run_id"] = error.run_id
-        st.error(f"{error}. The failed stage and prior results were saved; retry is available below.")
-    except ValueError as error:
-        st.error(str(error))
-    except (OSError, sqlite3.Error) as error:
-        st.error(f"ORBIT could not persist this review: {error}")
+    if evidence_error:
+        st.error("Please resolve the evidence upload issue before submitting.")
+    else:
+        try:
+            with st.spinner("Saving complaint and starting the review..."):
+                run = start_claim_workflow(
+                    st.session_state["shipment_id_input"],
+                    st.session_state["complaint_input"],
+                    owner_email=user_email,
+                    complaint_title=st.session_state["complaint_title_input"],
+                    location=st.session_state["complaint_location_input"],
+                    evidence_files=evidence_files,
+                    require_evidence=True,
+                )
+            st.session_state["current_run_id"] = run["run_id"]
+            st.session_state["complaint_submission_confirmation"] = (
+                f"Complaint submitted. Reference: {run['run_id']} · "
+                f"Status: {run['status'].replace('_', ' ').title()}."
+            )
+            st.session_state["evidence_upload_reset"] = (
+                st.session_state.get("evidence_upload_reset", 0) + 1
+            )
+            st.rerun()
+        except WorkflowError as error:
+            st.session_state["current_run_id"] = error.run_id
+            st.session_state["complaint_submission_error"] = (
+                f"{error}. The failed stage and prior results were saved; retry is available below."
+            )
+            st.session_state["evidence_upload_reset"] = (
+                st.session_state.get("evidence_upload_reset", 0) + 1
+            )
+            st.rerun()
+        except ValueError as error:
+            st.error(str(error))
+        except (OSError, sqlite3.Error) as error:
+            st.error(f"ORBIT could not persist this complaint: {error}")
+
+if confirmation := st.session_state.pop("complaint_submission_confirmation", None):
+    st.success(confirmation)
+if submission_error := st.session_state.pop("complaint_submission_error", None):
+    st.error(submission_error)
 
 runs = list_runs(limit=50, owner_email=user_email, is_admin=is_admin)
 run_ids = [item["run_id"] for item in runs]
@@ -1906,14 +2496,108 @@ if run:
 
     if run["recommendation"]:
         st.info(run["recommendation"])
-    if run["status"] == "awaiting_approval":
-        st.warning(
-            "Human approval required. No action has executed. Approving records a simulated action only; "
-            "it does not change a shipment, issue a real refund, or create a support ticket."
-        )
-
-    tabs = st.tabs(["Overview", "Evidence & policy", "Agent activity", "Approvals & actions", "Audit history"])
+    approval = run["approval"]
+    action = run["action"]
+    if approval and approval["status"] == "pending":
+        with st.container(border=True, key="approval-review-card"):
+            st.markdown(
+                '<div class="approval-review-kicker">Administrator review · action required</div>',
+                unsafe_allow_html=True,
+            )
+            st.subheader("Review this request")
+            st.markdown(
+                "Check the recommendation and request details, then record a clear "
+                "approval or rejection. Your decision is saved to the audit history."
+            )
+            review_details, review_controls = st.columns([1.15, 1], gap="medium")
+            with review_details:
+                st.markdown(
+                    f"**Prepared action**  \n"
+                    f"{(action['action_type'] if action else run['action_type'] or 'Action').replace('_', ' ').title()}"
+                )
+                st.markdown(
+                    f"**Complaint:** {html_escape(run.get('complaint_title') or run['shipment_id'])}"
+                )
+                st.markdown(f"**Description:** {html_escape(run['complaint'])}")
+                if run.get("location"):
+                    st.markdown(f"**Location:** {html_escape(run['location'])}")
+                if is_admin:
+                    st.markdown("**Review submitted evidence**")
+                    _render_run_evidence(
+                        run,
+                        user_email,
+                        viewer_is_admin=True,
+                        key_prefix=f"admin-review-{run['run_id']}",
+                    )
+                if action:
+                    st.markdown(
+                        f'<div class="approval-review-copy">{html_escape(action["result"])}</div>',
+                        unsafe_allow_html=True,
+                    )
+                st.markdown(
+                    '<div class="approval-review-copy">'
+                    "Approval records a simulated action only. It does not change a shipment, "
+                    "issue a real refund, or contact an external system."
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    '<div class="approval-review-meta">'
+                    f'<span>Request {html_escape(run["shipment_id"])}</span>'
+                    f'<span>Submitted by {html_escape(run["owner_email"] or "Legacy record")}</span>'
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+            with review_controls:
+                if is_admin:
+                    st.markdown("#### Record your decision")
+                    st.caption(f"Decision recorded as {user_email}.")
+                    with st.form(f"approval_form_{run['run_id']}"):
+                        note = st.text_area("Decision note (optional)", max_chars=500)
+                        approve_column, reject_column = st.columns(2, gap="small")
+                        with approve_column:
+                            approve_submitted = st.form_submit_button(
+                                "Approve simulated action",
+                                type="primary",
+                                width="stretch",
+                            )
+                        with reject_column:
+                            reject_submitted = st.form_submit_button(
+                                "Reject request",
+                                type="secondary",
+                                width="stretch",
+                            )
+                    if approve_submitted or reject_submitted:
+                        choice = "approved" if approve_submitted else "rejected"
+                        try:
+                            decided = decide_approval(
+                                run["run_id"], choice, user_email, note,
+                            )
+                            st.session_state["current_run_id"] = decided["run_id"]
+                            st.rerun()
+                        except (ValueError, PermissionError) as error:
+                            st.error(str(error))
+                        except (OSError, sqlite3.Error) as error:
+                            st.error(f"Could not record the approval: {error}")
+                else:
+                    st.info(
+                        "This request is awaiting an administrator. Your account can "
+                        "submit and track claims, but cannot approve sensitive actions."
+                    )
+    tabs = st.tabs(
+        [
+            "Overview",
+            "Evidence & Policy",
+            "Agent Activity",
+            "Approvals & Actions",
+            "Audit History",
+        ],
+        key="claim-review-tabs",
+    )
     with tabs[0]:
+        st.markdown(f"**Complaint title:** {run.get('complaint_title') or 'Untitled complaint'}")
+        if run.get("location"):
+            st.markdown(f"**Reported location:** {run['location']}")
         st.markdown("**Customer complaint**")
         st.write(run["complaint"])
         if is_admin:
@@ -1936,6 +2620,12 @@ if run:
             if run["state"].get("execution_notice"):
                 st.caption(run["state"]["execution_notice"])
     with tabs[1]:
+        _render_run_evidence(
+            run,
+            user_email,
+            viewer_is_admin=is_admin,
+            key_prefix=f"complaint-evidence-{run['run_id']}",
+        )
         research = run["state"].get("research", {})
         missing = research.get("missing_documents", [])
         if missing:
@@ -1988,9 +2678,8 @@ if run:
                     st.json(event["details"])
                 st.caption(event["created_at"])
     with tabs[3]:
-        approval = run["approval"]
-        action = run["action"]
         if action:
+            st.markdown("#### Prepared action")
             st.markdown(f"**Action:** `{action['action_type']}`")
             st.write(action["result"])
             st.caption(
@@ -2000,22 +2689,7 @@ if run:
         if approval and approval["status"] == "pending":
             st.markdown("**Approval request · pending**")
             if is_admin:
-                st.caption(f"Administrator decision will be recorded as {user_email}.")
-                with st.form(f"approval_form_{run['run_id']}"):
-                    note = st.text_area("Decision note (optional)", max_chars=500)
-                    choice = st.radio("Decision", ["approved", "rejected"], horizontal=True)
-                    approval_submitted = st.form_submit_button("Record decision", type="primary")
-                if approval_submitted:
-                    try:
-                        decided = decide_approval(
-                            run["run_id"], choice, user_email, note,
-                        )
-                        st.session_state["current_run_id"] = decided["run_id"]
-                        st.rerun()
-                    except (ValueError, PermissionError) as error:
-                        st.error(str(error))
-                    except (OSError, sqlite3.Error) as error:
-                        st.error(f"Could not record the approval: {error}")
+                st.info("Review and decision controls are available above the tabs.")
             else:
                 st.info(
                     "This request is awaiting an administrator. Your account can submit "
