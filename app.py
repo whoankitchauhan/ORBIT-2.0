@@ -1469,7 +1469,7 @@ def _render_admin_claim_queue(admin_email: str) -> None:
     if not admin_runs:
         st.info("No complaints have been submitted yet.")
         return
-
+ 
     pending_ids = {item["run_id"] for item in pending_runs}
     selected_id = st.session_state.get("admin_review_run_id")
     available_ids = [item["run_id"] for item in admin_runs]
