@@ -7,13 +7,23 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from agents import action_agent, analysis_agent, research_agent, validation_agent
 from auth import require_admin
-from storage import connect, get_policy, get_run_details, get_shipment, initialize_database, utc_now
+from storage import (
+    connect,
+    get_policy,
+    get_run_details,
+    get_shipment,
+    initialize_database,
+    persist_run_attachments,
+    prepare_evidence_uploads,
+    validate_required_complaint_evidence,
+    utc_now,
+)
 from orbit_intelligence import adaptive_plan, build_debate, uncertainty_assessment, decision_graph
 
 FaultInjector = Callable[[str], None]
@@ -64,6 +74,15 @@ def run_claim_workflow(
     policy = get_policy(shipment["claim_type"], db_path) if shipment else None
     if shipment is None or policy is None:
         raise ValueError("The simulated shipment or its claim policy is missing.")
+    submitted_evidence = {
+        attachment["evidence_type"] for attachment in run.get("attachments", [])
+    }
+    if "invoice" in submitted_evidence:
+        shipment["documents"]["invoice"] = True
+    if "damage_photo" in submitted_evidence:
+        shipment["documents"]["damage_photos"] = True
+    if "tracking_evidence" in submitted_evidence:
+        shipment["documents"]["tracking_history"] = True
 
     if run["status"] == "failed":
         with connect(db_path) as connection:
@@ -279,18 +298,40 @@ def start_claim_workflow(
     db_path: str | Path | None = None,
     fault_injector: FaultInjector | None = None,
     owner_email: str | None = None,
+    complaint_title: str | None = None,
+    location: str | None = None,
+    evidence_files: (
+        Sequence[tuple[str, bytes] | tuple[str, bytes, str]] | None
+    ) = None,
+    require_evidence: bool = False,
 ) -> dict[str, Any]:
     """Validate and persist a complaint, then run the supervisor's agents."""
     normalized_id = shipment_id.strip().upper()
     normalized_complaint = complaint.strip()
+    normalized_title = (
+        normalized_complaint[:120]
+        if complaint_title is None
+        else complaint_title.strip()
+    )
+    normalized_location = (location or "").strip()
     if not re.fullmatch(r"DLV-\d{4}", normalized_id):
         raise ValueError("Shipment ID must use the DLV-0000 format.")
     if not 10 <= len(normalized_complaint) <= 1000:
         raise ValueError("Complaint must contain between 10 and 1,000 characters.")
+    if not 3 <= len(normalized_title) <= 120:
+        raise ValueError("Complaint title must contain between 3 and 120 characters.")
+    if len(normalized_location) > 160:
+        raise ValueError("Location must be 160 characters or fewer.")
     initialize_database(db_path)
     shipment = get_shipment(normalized_id, db_path)
     if shipment is None:
         raise ValueError(f"No simulated shipment record exists for {normalized_id}.")
+    if require_evidence:
+        prepared_attachments = validate_required_complaint_evidence(
+            shipment["claim_type"], evidence_files or []
+        )
+    else:
+        prepared_attachments = prepare_evidence_uploads(evidence_files or [])
 
     run_id = str(uuid.uuid4())
     now = utc_now()
@@ -298,24 +339,31 @@ def start_claim_workflow(
         connection.execute(
             """
             INSERT INTO runs (
-                run_id, shipment_id, owner_email, complaint, status, created_at
+                run_id, shipment_id, owner_email, complaint_title, location,
+                complaint, status, created_at
             )
-            VALUES (?, ?, ?, ?, 'processing', ?)
+            VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)
             """,
             (
                 run_id,
                 normalized_id,
                 owner_email.strip().lower() if owner_email else None,
+                normalized_title,
+                normalized_location or None,
                 normalized_complaint,
                 now,
             ),
         )
+        persist_run_attachments(connection, run_id, prepared_attachments)
         _insert_audit(
             connection,
             run_id,
             "workflow_started",
             "Supervisor accepted a validated complaint against the local simulated case file.",
-            {"shipment_id": normalized_id},
+            {
+                "shipment_id": normalized_id,
+                "attachment_count": len(prepared_attachments),
+            },
         )
     try:
         return run_claim_workflow(
