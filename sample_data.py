@@ -49,6 +49,7 @@ def _synthetic_shipment(
     }
 
 SHIPMENTS = (
+    
     {
         "shipment_id": "DLV-2401",
         "status": "Delayed in transit",
@@ -361,6 +362,7 @@ SHIPMENTS = (
             "2026-10-16: Delivered in Bengaluru",
         ],
     ),
+    
 )
 
 POLICIES = (
