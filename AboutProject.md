@@ -115,8 +115,8 @@ flowchart TD
 
 ### Step by step
 
-1. **Select and submit.** The Streamlit sample-case selector can fill the shipment ID and complaint. The user can edit both. On **Review claim**, `start_claim_workflow()` trims the input, uppercases and validates the shipment ID against `DLV-` plus four digits, checks that the complaint is 10–1,000 characters, and looks up that shipment in SQLite.
-2. **Create a run.** A UUID run ID is generated. The run begins in `processing`, and a `workflow_started` audit entry is recorded.
+1. **Describe and submit.** The user provides a complaint title, shipment ID, optional location, description, and optional supporting evidence. `start_claim_workflow()` validates the shipment ID and complaint, looks up the shipment in SQLite, and validates every attachment's extension, signature, image dimensions, per-file size, and aggregate size.
+2. **Create a run.** A UUID run ID is generated. The complaint, metadata, evidence bytes, and `workflow_started` audit entry are persisted together in SQLite before the run begins processing.
 3. **Research.** `research_agent()` creates an evidence list and a missing-document list using the local shipment and policy records. Its complete return value is stored as the `research` part of the run's JSON state.
 4. **Analysis.** `analysis_agent()` applies the branch for the claim type. It returns a decision, a human-readable recommendation, policy checks, failed checks, and missing documents.
 5. **Validation.** `validation_agent()` returns individual consistency checks and a `valid` flag. If validation fails, the Action Agent prepares `hold_for_review` rather than a refund or closure.
@@ -200,7 +200,7 @@ The following inventory covers the maintained root files and test file. `.venv/`
 | [`sample_data.py`](./sample_data.py) | Tuples `SHIPMENTS` and `POLICIES`, plus `EXPECTED_DECISIONS` for the six-case evaluation. All values are explicitly simulated examples. | Imported by `storage.py`, `evaluation.py`, and tests. |
 | [`storage.py`](./storage.py) | SQLite connection and schema management: `utc_now`, `get_db_path`, `connect`, `initialize_database`, `list_shipments`, `get_shipment`, `get_policy`, `list_runs`, and `get_run_details`. | Seeds records from `sample_data.py`; exposes JSON-decoded records to the app, pipeline, and evaluation. |
 | [`evaluation.py`](./evaluation.py) | `run_evaluation()` calculates same-dataset decision and evidence metrics, processing timings, one retry check, and one unauthorized-action check. | Calls agents and pipeline functions; uses a temporary SQLite database for recovery and approval checks. |
-| [`tests/test_orbit.py`](./tests/test_orbit.py) | Seven `unittest` cases covering all sample decisions, evidence, approval, rejection, resume, input validation, and evaluation metrics. | Creates a separate temporary database for each test. |
+| [`tests/test_orbit.py`](./tests/test_orbit.py) | `unittest` coverage for sample decisions, evidence uploads and ownership, approval, rejection, resume, input validation, and evaluation metrics. | Creates a separate temporary database for each test. |
 | [`requirements.txt`](./requirements.txt) | Runtime dependencies and minimum versions. | Installed into the active Python environment with pip. |
 | [`.env.example`](./.env.example) | Safe configuration template containing only `ORBIT_DB_PATH=orbit_data.db`. | Copy to `.env` if desired; no API credentials are needed. |
 | [`.env`](./.env) | Local environment configuration, ignored by Git. This guide intentionally does not inspect or reproduce its contents. | `storage.py` calls `load_dotenv()` and reads `ORBIT_DB_PATH`. |
@@ -214,14 +214,15 @@ The following inventory covers the maintained root files and test file. `.venv/`
 | Function or class | Module | What it does |
 | --- | --- | --- |
 | `WorkflowError` | `pipeline.py` | Exception carrying a `run_id` so the UI can display and resume a failed persisted run. |
-| `start_claim_workflow(shipment_id, complaint, db_path=None, fault_injector=None)` | `pipeline.py` | Validates input, inserts a `processing` run and start audit event, then invokes the supervisor workflow. |
+| `start_claim_workflow(shipment_id, complaint, db_path=None, fault_injector=None, owner_email=None, complaint_title=None, location=None, evidence_files=None, require_evidence=False)` | `pipeline.py` | Validates complaint metadata and evidence, optionally enforces category-specific user evidence, inserts a `processing` run with attachment bytes and a start audit event, then invokes the supervisor workflow. |
 | `run_claim_workflow(run_id, db_path=None, fault_injector=None)` | `pipeline.py` | Runs missing agent stages in order; persists stage checkpoints; returns complete details. |
 | `resume_claim_workflow(run_id, db_path=None)` | `pipeline.py` | Calls the workflow runner to continue a failed run from the last saved stage. |
 | `decide_approval(run_id, decision, reviewer, note="", db_path=None)` | `pipeline.py` | Validates a pending approval and records approval or rejection; approved actions are simulated. |
 | `execute_simulated_action(run_id, db_path=None)` | `pipeline.py` | Attempts the guarded action operation; rejects it unless the action needs approval and persisted approval is `approved`. |
 | `_execute_simulated_action(connection, run_id)` | `pipeline.py` | Enforces the approval and pending-action checks, then records `simulated_executed` and an audit event. |
 | `initialize_database(db_path=None)` | `storage.py` | Creates tables/indexes and inserts any missing sample shipment and policy rows. |
-| `get_run_details(run_id, db_path=None)` | `storage.py` | Loads a run and its events, approval, action, and ordered audit history, decoding stored JSON fields. |
+| `get_run_details(run_id, db_path=None)` | `storage.py` | Loads a run, attachment metadata, events, approval, action, and ordered audit history, decoding stored JSON fields. |
+| `get_run_attachment(attachment_id, owner_email, db_path=None, is_admin=False)` | `storage.py` | Returns evidence bytes only to the complaint owner or a verified administrator. |
 | `run_evaluation()` | `evaluation.py` | Returns a dictionary of evaluation results and per-case comparisons for the dashboard and tests. |
 | `research_agent(shipment, complaint, policy)` | `agents.py` | Returns the shipment/policy context, evidence list, and missing document names. |
 | `analysis_agent(research)` | `agents.py` | Returns a structured decision, recommendation, checks, and missing documents. |
@@ -384,9 +385,12 @@ The entire user interface is rendered by `app.py` as one Streamlit page.
 | **Load a sample case** | Dropdown of shipment ID, claim type, and route. | `_load_selected_case()` populates the editable shipment ID and complaint fields from that sample record. |
 | **Shipment / AWB ID** | Editable ID, up to 16 characters. | Passed to `start_claim_workflow()`, where the exact `DLV-0000` shape and actual local record are validated. It is not sent to a live AWB API. |
 | **Customer complaint** | Editable text, 10–1,000 characters for submission. | Trimmed and persisted. It is not parsed by a language model to infer claim type. |
-| **Review claim** | Starts a new review. | Calls `start_claim_workflow()` and selects the returned run. Validation errors are shown; a `WorkflowError` selects the saved failed run and displays retry guidance. |
+| **Complaint title and location** | Adds a short summary and optional location to a complaint. | Stored with the run; the shipment record remains the source of the workflow claim category. |
+| **Upload Photos or Supporting Evidence** | Requires an invoice/billing file plus category-specific evidence: damage photo, tracking evidence for delay/lost, or delivery/recipient evidence for a delivery dispute. Damage uploads are images; the other evidence groups accept images or PDFs. | Validates category, file signatures, and limits (five files, 10 MB each, 30 MB total), then stores bytes and evidence category in SQLite with the complaint. Uploaded invoices, damage photos, and tracking evidence supplement the corresponding sample-record evidence; delivery evidence does not substitute for system proof of delivery. Evidence is available only to its owner and authenticated administrators. |
+| **Submit complaint for review** | Submits the complaint and displays its reference ID and current status. | Calls `start_claim_workflow()` and selects the returned run. Validation errors are shown; a `WorkflowError` selects the saved failed run and displays retry guidance. |
 | **Selected shipment preview** | Shows simulated status, route, claim type, and available document flags. | Reads the case record from the local database. |
-| **Review history** | Dropdown of up to 50 recent runs. | `list_runs()` reads persisted runs; changing the dropdown selects a run for display. |
+| **Review history** | User-only dropdown of up to 50 recent runs. | `list_runs()` reads persisted runs; changing the dropdown selects a run for display. |
+| **Claims & Approvals** | Administrator queue of submitted complaints; no complaint-submission form is shown in administrator mode. | Administrators inspect complaint details and evidence, then record an authorized decision with an audit note. |
 | **Run metrics** | Workflow status, decision, prepared action, recorded processing milliseconds. | Values are read from the selected SQLite run; they are not progress estimates. |
 | **Retry / resume saved workflow** | Appears for a failed run. | Calls `resume_claim_workflow()` and displays any subsequent failure explicitly. |
 | **Recommendation and approval warning** | Shows the saved recommendation and warns when human action is pending. | Uses persisted run/action status. |
